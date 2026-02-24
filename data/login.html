@@ -1,0 +1,19 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <title>Login</title>
+    <link rel="stylesheet" href="style.css">
+  </head>
+  <body>
+    <div class="card">
+      <h2>Вход в систему</h2>
+      <p class="hint">Логин/Пароль по умолчанию: admin / admin</p>
+      <form action="/login" method="POST">
+        <input type="text" name="user" placeholder="Логин" required />
+        <input type="password" name="pass" placeholder="Пароль" required />
+        <button type="submit">Войти</button>
+      </form>
+    </div>
+  </body>
+</html>

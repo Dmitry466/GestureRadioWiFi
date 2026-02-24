@@ -1,0 +1,29 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <title>Actions</title>
+    <link rel="stylesheet" href="style.css">
+  </head>
+  <body>
+    <div class="card">
+      <h2>Действия</h2>
+      <div class="grid">
+        <button onclick="act(1)">Выключение звука</button>
+        <button onclick="act(2)">Включение звука</button>
+        <button onclick="act(3)">Выбор ближайшей станции с большей частотой</button>
+        <button onclick="act(4)">Выбор ближайшей станции с меньшей частотой</button>
+        <button onclick="act(5)">Включение устройства</button>
+        <button onclick="act(6)">Выключение устройства</button>
+        <button onclick="act(7)">Отображение экрана отладки</button>
+        <button onclick="act(8)">Отображение экрана радио</button>
+      </div>
+      <button class="secondary" onclick="location.href = '/menu.html'">Назад</button>
+    </div>
+    <script>
+      function act(id) {
+        fetch("/run?id=" + id);
+      }
+    </script>
+  </body>
+</html>
