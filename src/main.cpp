@@ -9,27 +9,23 @@
 #include <esp_wifi.h>
 #include <esp_random.h>
 
-const char *ssid = "Secure_ESP32_Gate";
-char generated_password[17];
-
-#define MAX_BANNED_CLIENTS 5
-struct BannedClient
-{
-    uint8_t mac[6];
-    unsigned long ban_until;
-};
-BannedClient blacklist[MAX_BANNED_CLIENTS];
+const char *ssid = "Secure_ESP32";
+char generated_password[9];
 
 String www_username = "";
 String www_password = "";
+String wifi_ssid = "";
+String wifi_password = "";
+String connectionType = "";
 bool isAuthenticated = false;
-bool isConnected = false;
 
-String gesturesList[9] = {"DOWN", "UP", "RIGHT", "LEFT", "PUSH", "POLL", "CLOCKWISE", "ANTICLOCKWISE", "WAVE"};
 int gesturesActsIds[9] = {1, 2, 3, 4, 5, 6, 7, 8, 0};
 int actsIds[8] = {1, 2, 3, 4, 5, 6, 7, 8};
 
 AsyncWebServer server(80);
+
+int lastRequestTime;
+const int maxRequestTimeGap = 200;
 
 LiquidCrystal_I2C lcd(0x27, 16, 2);
 
@@ -77,14 +73,27 @@ void generate_secure_password(char *buf, size_t len)
 
 void loadWWWPasswordConfig()
 {
-    if (LittleFS.exists("/WWWPasswordConfig.json"))
+    if (LittleFS.exists("/WWWPassword.json"))
     {
-        File WWWPasswordConfigFile = LittleFS.open("/WWWPasswordConfig.json", "r");
-        StaticJsonDocument<200> doc;
+        File WWWPasswordConfigFile = LittleFS.open("/WWWPassword.json", "r");
+        JsonDocument doc;
         deserializeJson(doc, WWWPasswordConfigFile);
         www_username = doc["user"] | "admin";
         www_password = doc["pass"] | "admin";
         WWWPasswordConfigFile.close();
+    }
+}
+
+void loadWiFiPasswordConfig()
+{
+    if (LittleFS.exists("/WiFiPassword.json"))
+    {
+        File WiFiPasswordConfigFile = LittleFS.open("/WiFiPassword.json", "r");
+        JsonDocument doc;
+        deserializeJson(doc, WiFiPasswordConfigFile);
+        wifi_ssid = doc["ssid"] | "admin";
+        wifi_password = doc["pass"] | "admin";
+        WiFiPasswordConfigFile.close();
     }
 }
 
@@ -93,10 +102,10 @@ void loadGesturesConfig()
     if (LittleFS.exists("/gesturesConfig.json"))
     {
         File configFile = LittleFS.open("/gesturesConfig.json", "r");
-        StaticJsonDocument<500> doc;
+        JsonDocument doc;
         deserializeJson(doc, configFile);
-        gesturesActsIds[0] = doc["DOWN"] | 1;
-        gesturesActsIds[1] = doc["UP"] | 2;
+        gesturesActsIds[0] = doc["UP"] | 1;
+        gesturesActsIds[1] = doc["DOWN"] | 2;
         gesturesActsIds[2] = doc["RIGHT"] | 3;
         gesturesActsIds[3] = doc["LEFT"] | 4;
         gesturesActsIds[4] = doc["PUSH"] | 5;
@@ -113,31 +122,42 @@ void loadRadioConfig()
     if (LittleFS.exists("/radioConfig.json"))
     {
         File radioConfigFile = LittleFS.open("/radioConfig.json", "r");
-        StaticJsonDocument<200> doc;
+        JsonDocument doc;
         deserializeJson(doc, radioConfigFile);
         stationId = doc["staionId"] | 0;
         soundStatus = doc["soundStatus"] | ")";
         screenState = doc["screenState"] | "radio";
+        connectionType = doc["coonectionType"] | "AP";
         radioConfigFile.close();
     }
 }
 
 void saveWWWPasswordConfig()
 {
-    File WWWPasswordConfigFile = LittleFS.open("/WWWPasswordConfig.json", "w");
-    StaticJsonDocument<200> doc;
+    File WWWPasswordConfigFile = LittleFS.open("WWWPassword.json", "w");
+    JsonDocument doc;
     doc["user"] = www_username;
     doc["pass"] = www_password;
     serializeJson(doc, WWWPasswordConfigFile);
     WWWPasswordConfigFile.close();
 }
 
+void saveWiFiPasswordConfig()
+{
+    File WiFiPasswordConfigFile = LittleFS.open("WiFiPassword.json", "w");
+    JsonDocument doc;
+    doc["ssid"] = wifi_ssid;
+    doc["pass"] = wifi_password;
+    serializeJson(doc, WiFiPasswordConfigFile);
+    WiFiPasswordConfigFile.close();
+}
+
 void saveGesturesConfig()
 {
     File configFile = LittleFS.open("/gesturesConfig.json", "w");
-    StaticJsonDocument<500> doc;
-    doc["DOWN"] = gesturesActsIds[0];
-    doc["UP"] = gesturesActsIds[1];
+    JsonDocument doc;
+    doc["UP"] = gesturesActsIds[0];
+    doc["DOWN"] = gesturesActsIds[1];
     doc["RIGHT"] = gesturesActsIds[2];
     doc["LEFT"] = gesturesActsIds[3];
     doc["PUSH"] = gesturesActsIds[4];
@@ -152,10 +172,11 @@ void saveGesturesConfig()
 void saveRadioConfig()
 {
     File radioConfigFile = LittleFS.open("/radioConfig.json", "w");
-    StaticJsonDocument<200> doc;
+    JsonDocument doc;
     doc["stationId"] = stationId;
     doc["soundStatus"] = soundStatus;
     doc["screenState"] = screenState;
+    doc["connectionType"] = connectionType;
     serializeJson(doc, radioConfigFile);
     radioConfigFile.close();
 }
@@ -232,6 +253,10 @@ void chooseRightStation()
         changeToRadioScreen();
     }
     radio.setFrequency(stationsHZ[stationId] * 100);
+    if (soundStatus == "x")
+    {
+        radio.setMute(true);
+    }
 }
 
 void chooseLeftStation()
@@ -248,6 +273,10 @@ void chooseLeftStation()
         changeToRadioScreen();
     }
     radio.setFrequency(stationsHZ[stationId] * 100);
+    if (soundStatus == "x")
+    {
+        radio.setMute(true);
+    }
 }
 
 void muteRadio()
@@ -279,10 +308,10 @@ void runAct(int actId)
     switch (actId)
     {
     case 1:
-        muteRadio();
+        unmuteRadio();
         break;
     case 2:
-        unmuteRadio();
+        muteRadio();
         break;
     case 3:
         chooseRightStation();
@@ -309,19 +338,18 @@ void runAct(int actId)
 
 void onStationConnected(WiFiEvent_t event, WiFiEventInfo_t info)
 {
-    uint8_t *mac = info.wifi_ap_staconnected.mac;
-    uint8_t aid = info.wifi_ap_staconnected.aid;
-
-    for (int i = 0; i < MAX_BANNED_CLIENTS; i++)
-    {
-        if (memcmp(blacklist[i].mac, mac, 6) == 0 && millis() < blacklist[i].ban_until)
-        {
-            esp_wifi_deauth_sta(aid);
-            return;
-        }
-    }
     DebugLcdText[0] = "Debug";
     DebugLcdText[1] = "IP 192.168.4.1";
+    if (screenState == "debug")
+    {
+        changeToDebugScreen();
+    }
+}
+
+void onStationDisconnected(WiFiEvent_t event, WiFiEventInfo_t info)
+{
+    DebugLcdText[0] = ssid;
+    DebugLcdText[1] = generated_password;
     if (screenState == "debug")
     {
         changeToDebugScreen();
@@ -332,7 +360,7 @@ void setup_secure_ap()
 {
     WiFi.mode(WIFI_AP);
 
-    generate_secure_password(generated_password, 17);
+    generate_secure_password(generated_password, 9);
     DebugLcdText[0] = ssid;
     DebugLcdText[1] = generated_password;
     if (screenState == "debug")
@@ -341,7 +369,6 @@ void setup_secure_ap()
     }
 
     wifi_config_t ap_config = {};
-
     memcpy(ap_config.ap.ssid, ssid, strlen(ssid));
     memcpy(ap_config.ap.password, generated_password, strlen(generated_password));
     ap_config.ap.ssid_len = strlen(ssid);
@@ -351,11 +378,47 @@ void setup_secure_ap()
     ap_config.ap.ssid_hidden = 1;
     // ap_config.ap.pmf_cfg.capable = true;
     // ap_config.ap.pmf_cfg.required = true;
-    // ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_config));
+    // иESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_config));
     WiFi.softAP(ssid, generated_password, 1, 1, 4);
-
     WiFi.softAPConfig(IPAddress(192, 168, 4, 1), IPAddress(192, 168, 4, 1), IPAddress(255, 255, 255, 0));
     esp_wifi_start();
+}
+
+void setup_secure_sta()
+{
+    WiFi.softAPdisconnect(true);
+    delay(500);
+    WiFi.mode(WIFI_STA);
+
+    wifi_config_t ap_config = {};
+    ap_config.ap.authmode = WIFI_AUTH_WPA3_PSK;
+    // ap_config.ap.pmf_cfg.capable = true;
+    // ap_config.ap.pmf_cfg.required = true;
+    // иESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_config));
+    WiFi.begin(wifi_ssid, wifi_password);
+    DebugLcdText[0] = "Debug";
+    DebugLcdText[1] = "Connecting...";
+    if (screenState == "debug")
+    {
+        changeToDebugScreen();
+    }
+
+    for (int i = 0; i <= 5; i++)
+    {
+        delay(500);
+
+        if (WiFi.status() == WL_CONNECTED)
+        {
+            DebugLcdText[1] = "IP " + WiFi.localIP().toString();
+            if (screenState == "debug")
+            {
+                changeToDebugScreen();
+            }
+            return;
+        }
+    }
+    WiFi.disconnect(true);
+    setup_secure_ap();
 }
 
 void checkGestureCombo()
@@ -385,9 +448,14 @@ void checkGestureCombo()
         www_password = "admin";
         saveWWWPasswordConfig();
 
+        wifi_ssid = "admin";
+        wifi_password = "admin";
+        saveWiFiPasswordConfig();
+
         stationId = 0;
         soundStatus = ")";
         screenState = "radio";
+        connectionType = "AP";
         saveRadioConfig();
 
         gesturesActsIds[0] = 1;
@@ -419,6 +487,7 @@ void setup()
 {
 
     Serial.begin(115200);
+    LittleFS.begin(true);
 
     if (!LittleFS.begin(true))
     {
@@ -443,7 +512,6 @@ void setup()
 
     RadioLcdText[0] = stationsHZ[stationId];
     RadioLcdText[1] = stationsNames[stationId];
-
     if (screenState == "radio")
     {
         changeToRadioScreen();
@@ -452,36 +520,94 @@ void setup()
     {
         changeToDebugScreen();
     }
+
+    Gesture.init();
     delay(100);
 
     WiFi.onEvent(onStationConnected, WiFiEvent_t::ARDUINO_EVENT_WIFI_AP_STACONNECTED);
-    setup_secure_ap();
+    WiFi.onEvent(onStationDisconnected, WiFiEvent_t::ARDUINO_EVENT_WIFI_AP_STADISCONNECTED);
 
-    server.serveStatic("/", LittleFS, "/");
+    if (connectionType == "AP")
+    {
+        setup_secure_ap();
+    }
+    else if (connectionType == "STA")
+    {
+        setup_secure_sta();
+    }
+
+    server.serveStatic("/style.css", LittleFS, "/style.css");
+    server.serveStatic("/login.html", LittleFS, "/login.html");
 
     server.on("/", HTTP_GET, [](AsyncWebServerRequest *request)
               {
-        if(!isAuthenticated) request->redirect("/login.html");
+        if (millis() - lastRequestTime < maxRequestTimeGap) {
+            request->send(429, "text/plain", "Too Many Requests");
+            return;
+        }
+        lastRequestTime = millis();
+
+        if(!checkAuth(request)) request->redirect("/login.html");
         else request->redirect("/menu.html"); });
 
     server.on("/menu.html", HTTP_GET, [](AsyncWebServerRequest *request)
               {
+        if (millis() - lastRequestTime < maxRequestTimeGap) {
+            request->send(429, "text/plain", "Too Many Requests");
+            return;
+        }
+        lastRequestTime = millis();
+
         if(checkAuth(request)) request->send(LittleFS, "/menu.html", "text/html"); });
 
     server.on("/config.html", HTTP_GET, [](AsyncWebServerRequest *request)
               {
+        if (millis() - lastRequestTime < maxRequestTimeGap) {
+            request->send(429, "text/plain", "Too Many Requests");
+            return;
+        }
+        lastRequestTime = millis();
+
         if(checkAuth(request)) request->send(LittleFS, "/config.html", "text/html"); });
 
     server.on("/actions.html", HTTP_GET, [](AsyncWebServerRequest *request)
               {
+        if (millis() - lastRequestTime < maxRequestTimeGap) {
+            request->send(429, "text/plain", "Too Many Requests");
+            return;
+        }
+        lastRequestTime = millis();
+
         if(checkAuth(request)) request->send(LittleFS, "/actions.html", "text/html"); });
 
     server.on("/password.html", HTTP_GET, [](AsyncWebServerRequest *request)
               {
+        if (millis() - lastRequestTime < maxRequestTimeGap) {
+            request->send(429, "text/plain", "Too Many Requests");
+            return;
+        }
+        lastRequestTime = millis();
+
         if(checkAuth(request)) request->send(LittleFS, "/password.html", "text/html"); });
+
+    server.on("/WiFiStation.html", HTTP_GET, [](AsyncWebServerRequest *request)
+              {
+        if (millis() - lastRequestTime < maxRequestTimeGap) {
+            request->send(429, "text/plain", "Too Many Requests");
+            return;
+        }
+        lastRequestTime = millis();
+
+        if(checkAuth(request)) request->send(LittleFS, "/WiFiStation.html", "text/html"); });
 
     server.on("/login", HTTP_POST, [](AsyncWebServerRequest *request)
               {
+        if (millis() - lastRequestTime < maxRequestTimeGap) {
+            request->send(429, "text/plain", "Too Many Requests");
+            return;
+        }
+        lastRequestTime = millis();
+
         if(request->hasParam("user", true) && request->hasParam("pass", true)){
             if(request->getParam("user", true)->value() == www_username && 
                request->getParam("pass", true)->value() == www_password){
@@ -494,26 +620,29 @@ void setup()
 
     server.on("/logout", HTTP_GET, [](AsyncWebServerRequest *request)
               {
+        if (millis() - lastRequestTime < maxRequestTimeGap) {
+            request->send(429, "text/plain", "Too Many Requests");
+            return;
+        }
+        lastRequestTime = millis();
+
         isAuthenticated = false;
         request->redirect("/login.html"); });
 
     server.on("/update_cfg", HTTP_GET, [](AsyncWebServerRequest *request)
               {
+        if (millis() - lastRequestTime < maxRequestTimeGap) {
+            request->send(429, "text/plain", "Too Many Requests");
+            return;
+        }
+        lastRequestTime = millis();
+
         if(!isAuthenticated) { request->send(401); return; }
         for(int i=1; i<=9; i++) {
             String p = "s" + String(i);
             if(request->hasParam(p)) {
                 String resultString = request->getParam(p)->value().c_str();
-                int resultInt = 0;
-                if (resultString == "0") {resultInt = 0;}
-                else if (resultString == "1") {resultInt = 1;}
-                else if (resultString == "2") {resultInt = 2;}
-                else if (resultString == "3") {resultInt = 3;}
-                else if (resultString == "4") {resultInt = 4;}
-                else if (resultString == "5") {resultInt = 5;}
-                else if (resultString == "6") {resultInt = 6;}
-                else if (resultString == "7") {resultInt = 7;}
-                else if (resultString == "8") {resultInt = 8;}
+                int resultInt = request->getParam(p)->value().toInt();
                 gesturesActsIds[i-1] = resultInt;
             }
         }
@@ -527,6 +656,12 @@ void setup()
 
     server.on("/run", HTTP_GET, [](AsyncWebServerRequest *request)
               {
+        if (millis() - lastRequestTime < maxRequestTimeGap) {
+            request->send(429, "text/plain", "Too Many Requests");
+            return;
+        }
+        lastRequestTime = millis();
+
         if(!isAuthenticated) { request->send(401); return; }
         if(request->hasParam("id")) {
             int actionId = request->getParam("id")->value().toInt();
@@ -540,6 +675,12 @@ void setup()
 
     server.on("/set_pass", HTTP_POST, [](AsyncWebServerRequest *request)
               {
+        if (millis() - lastRequestTime < maxRequestTimeGap) {
+            request->send(429, "text/plain", "Too Many Requests");
+            return;
+        }
+        lastRequestTime = millis();
+
         if(!isAuthenticated) { request->send(401); return; }
         if(request->hasParam("new_user", true) && request->hasParam("new_pass", true)){
             www_username = request->getParam("new_user", true)->value();
@@ -549,129 +690,148 @@ void setup()
             request->redirect("/login.html?changed=1");
         } });
 
+    server.on("/set_sta", HTTP_POST, [](AsyncWebServerRequest *request)
+              {
+        if (millis() - lastRequestTime < maxRequestTimeGap) {
+            request->send(429, "text/plain", "Too Many Requests");
+            return;
+        }
+        lastRequestTime = millis();
+
+        if(!isAuthenticated) { request->send(401); return; }
+        if(request->hasParam("new_ssid", true) && request->hasParam("new_pass", true)){
+            wifi_ssid = request->getParam("new_ssid", true)->value();
+            wifi_password = request->getParam("new_pass", true)->value();
+            
+            isAuthenticated = false;
+            saveWiFiPasswordConfig();
+            setup_secure_sta();
+            
+        } });
+
     server.begin();
 }
 
 void loop()
 {
-    if (Gesture.init())
+
+    if (Gesture.getResult(result))
     {
-        if (Gesture.getResult(result))
+        switch (result)
         {
-            switch (result)
+        case UP:
+            delay(GES_ENTRY_TIME);
+            Gesture.getResult(result);
+            if (result == PUSH)
             {
-            case DOWN:
-                delay(GES_ENTRY_TIME);
-                Gesture.getResult(result);
-                if (result == PUSH)
-                {
-                    runAct(gesturesActsIds[4]);
-                    checkGestureCombo();
-                    delay(GES_QUIT_TIME);
-                }
-                else if (result == POLL)
-                {
-                    runAct(gesturesActsIds[5]);
-                    checkGestureCombo();
-                    delay(GES_QUIT_TIME);
-                }
-                else if (radioState == "on")
-                {
-                    runAct(gesturesActsIds[0]);
-                    checkGestureCombo();
-                }
-                break;
-            case UP:
-                delay(GES_ENTRY_TIME);
-                Gesture.getResult(result);
-                if (result == PUSH)
-                {
-                    runAct(gesturesActsIds[4]);
-                    checkGestureCombo();
-                    delay(GES_QUIT_TIME);
-                }
-                else if (result == POLL)
-                {
-                    runAct(gesturesActsIds[5]);
-                    checkGestureCombo();
-                    delay(GES_QUIT_TIME);
-                }
-                else if (radioState == "on")
-                {
-                    runAct(gesturesActsIds[1]);
-                    checkGestureCombo();
-                }
-                break;
-            case RIGHT:
-                delay(GES_ENTRY_TIME);
-                Gesture.getResult(result);
-                if (result == PUSH)
-                {
-                    runAct(gesturesActsIds[4]);
-                    checkGestureCombo();
-                    delay(GES_QUIT_TIME);
-                }
-                else if (result == POLL)
-                {
-                    runAct(gesturesActsIds[5]);
-                    checkGestureCombo();
-                    delay(GES_QUIT_TIME);
-                }
-                else if (radioState == "on")
-                {
-                    runAct(gesturesActsIds[2]);
-                    checkGestureCombo();
-                }
-                break;
-            case LEFT:
-                delay(GES_ENTRY_TIME);
-                Gesture.getResult(result);
-                if (result == PUSH)
-                {
-                    runAct(gesturesActsIds[4]);
-                    checkGestureCombo();
-                    delay(GES_QUIT_TIME);
-                }
-                else if (result == POLL)
-                {
-                    runAct(gesturesActsIds[5]);
-                    checkGestureCombo();
-                    delay(GES_QUIT_TIME);
-                }
-                else if (radioState == "on")
-                {
-                    runAct(gesturesActsIds[3]);
-                    checkGestureCombo();
-                }
-                break;
-            case PUSH:
                 runAct(gesturesActsIds[4]);
                 checkGestureCombo();
                 delay(GES_QUIT_TIME);
-                break;
-            case POLL:
+            }
+            else if (result == POLL)
+            {
                 runAct(gesturesActsIds[5]);
                 checkGestureCombo();
                 delay(GES_QUIT_TIME);
-                break;
-            case CLOCKWISE:
-                runAct(gesturesActsIds[6]);
-                checkGestureCombo();
-                delay(GES_QUIT_TIME);
-                break;
-            case ANTI_CLOCKWISE:
-                runAct(gesturesActsIds[7]);
-                checkGestureCombo();
-                delay(GES_QUIT_TIME);
-                break;
-            case WAVE:
-                runAct(gesturesActsIds[8]);
-                checkGestureCombo();
-                delay(GES_QUIT_TIME);
-                break;
-            default:
-                break;
             }
+            else if (radioState == "on")
+            {
+                runAct(gesturesActsIds[0]);
+                checkGestureCombo();
+            }
+            break;
+        case DOWN:
+            delay(GES_ENTRY_TIME);
+            Gesture.getResult(result);
+            if (result == PUSH)
+            {
+                runAct(gesturesActsIds[4]);
+                checkGestureCombo();
+                delay(GES_QUIT_TIME);
+            }
+            else if (result == POLL)
+            {
+                runAct(gesturesActsIds[5]);
+                checkGestureCombo();
+                delay(GES_QUIT_TIME);
+            }
+            else if (radioState == "on")
+            {
+                runAct(gesturesActsIds[1]);
+                checkGestureCombo();
+            }
+            break;
+
+        case RIGHT:
+            delay(GES_ENTRY_TIME);
+            Gesture.getResult(result);
+            if (result == PUSH)
+            {
+                runAct(gesturesActsIds[4]);
+                checkGestureCombo();
+                delay(GES_QUIT_TIME);
+            }
+            else if (result == POLL)
+            {
+                runAct(gesturesActsIds[5]);
+                checkGestureCombo();
+                delay(GES_QUIT_TIME);
+            }
+            else if (radioState == "on")
+            {
+                runAct(gesturesActsIds[2]);
+                checkGestureCombo();
+            }
+            break;
+        case LEFT:
+            delay(GES_ENTRY_TIME);
+            Gesture.getResult(result);
+            if (result == PUSH)
+            {
+                runAct(gesturesActsIds[4]);
+                checkGestureCombo();
+                delay(GES_QUIT_TIME);
+            }
+            else if (result == POLL)
+            {
+                runAct(gesturesActsIds[5]);
+                checkGestureCombo();
+                delay(GES_QUIT_TIME);
+            }
+            else if (radioState == "on")
+            {
+                runAct(gesturesActsIds[3]);
+                checkGestureCombo();
+            }
+            break;
+        case PUSH:
+            runAct(gesturesActsIds[4]);
+            checkGestureCombo();
+            delay(GES_QUIT_TIME);
+            break;
+        case POLL:
+            runAct(gesturesActsIds[5]);
+            checkGestureCombo();
+            delay(GES_QUIT_TIME);
+            break;
+        case CLOCKWISE:
+            runAct(gesturesActsIds[6]);
+            checkGestureCombo();
+            delay(GES_QUIT_TIME);
+            break;
+        case ANTI_CLOCKWISE:
+            runAct(gesturesActsIds[7]);
+            checkGestureCombo();
+            delay(GES_QUIT_TIME);
+            break;
+        case WAVE:
+            runAct(gesturesActsIds[8]);
+            checkGestureCombo();
+            delay(GES_QUIT_TIME);
+            break;
+        default:
+            break;
         }
     }
+    delay(100);
 }

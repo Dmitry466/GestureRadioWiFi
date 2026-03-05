@@ -1,11 +1,11 @@
 {
-"DOWN" : 1,
-"UP" : "chooserightstation",
-"RIGHT" : "chooserightstation",
-"LEFT" : "chooserightstation",
-"PUSH" : "chooserightstation",
-"POLL" : "chooserightstation",
-"CLOCKWISE" : "chooserightstation",
-"ANTICLOCKWISE" : "chooserightstation",
-"WAVE" : "chooserightstation"
+"UP" : 1,
+"DOWN" : 2,
+"RIGHT" : 3,
+"LEFT" : 4,
+"PUSH" : 5,
+"POLL" : 6,
+"CLOCKWISE" : 7,
+"ANTICLOCKWISE" : 8,
+"WAVE" : 0
 }
